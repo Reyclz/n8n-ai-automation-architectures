@@ -1,0 +1,877 @@
+[
+  {
+    "id": "clipforgeVideoPipe001",
+    "name": "ClipForge AI - Video Pipeline with Atomic Budget Lock & Feedback Loop",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "content": "## 1. ATOMIC BUDGET RESERVATION & FEEDBACK READ-BACK\nAtomically reserves estimated max cost ($2.15) against SERVER-ONLY daily cap (rejecting concurrent overspend & untrusted body overrides), reads PromptFeedbackMemory hooks, and injects them into OpenAI Script AI.",
+          "height": 180,
+          "width": 1220,
+          "color": 6
+        },
+        "id": "cf-n1",
+        "name": "Stage 1: Atomic Budget Lock & Feedback Read",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          140,
+          60
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## 2. PARALLEL MEDIA ADAPTERS & 9:16 ASSEMBLY\nRuns ElevenLabs + Runway adapters in parallel, merges assets, assembles Creatomate payload. Failed fact-checks settle at $0.06 and atomically refund $2.09 back to daily budget.",
+          "height": 180,
+          "width": 1120,
+          "color": 5
+        },
+        "id": "cf-n2",
+        "name": "Stage 2: Parallel Media & Render",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          1400,
+          60
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## 3. ARCHIVE, STATEFUL REVIEW QUEUE, SLACK PAYLOAD & SHEETS v4 LEDGER\nArchives stub output, settles $2.15 reservation, persists server-side videoId for anti-replay publish callback, posts Slack Block Kit review payload, and appends Sheets v4 2D ledger row.",
+          "height": 180,
+          "width": 1140,
+          "color": 4
+        },
+        "id": "cf-n3",
+        "name": "Stage 3: Stateful Review & Ledger",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          2560,
+          60
+        ]
+      },
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "hours",
+                "hoursInterval": 24
+              }
+            ]
+          }
+        },
+        "id": "cf-sched",
+        "name": "Daily Content Schedule",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          180,
+          260
+        ]
+      },
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "clipforge/produce",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "cf-wh",
+        "name": "Produce Video Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          180,
+          420
+        ],
+        "webhookId": "clipforge-produce-real-v2"
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.STATE_STORE_BASE_URL || 'http://127.0.0.1:4100') + '/_state/budget/reserve' }}",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ estimatedMaxCostUsd: 2.15 }) }}"
+        },
+        "id": "cf-reserve",
+        "name": "Atomic Budget Reserve ($2.15)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          420,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cf-c1",
+                "leftValue": "={{ $json.granted }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cf-res-if",
+        "name": "Budget Reserved?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          640,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.SLACK_BASE_URL || 'https://slack.com') + '/api/chat.postMessage' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.SLACK_BOT_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ channel: $env.SLACK_ALERTS_CHANNEL_ID || '#content-alerts', text: '[ClipForge ATOMIC CAP HALT] Server daily cap $' + $json.dailyCapUsd + ' reached (committed $' + $json.committedUsd + ', reserved $' + $json.reservedUsd + ').' }) }}"
+        },
+        "id": "cf-pre-alert",
+        "name": "Alert Atomic Cap Halt",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          880,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'CIRCUIT_BREAKER_ATOMIC_HALT', dailyCapUsd: $('Atomic Budget Reserve ($2.15)').first().json.dailyCapUsd, committedUsd: $('Atomic Budget Reserve ($2.15)').first().json.committedUsd, reservedUsd: $('Atomic Budget Reserve ($2.15)').first().json.reservedUsd, addedCostUsd: 0 }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "cf-resp-prehalt",
+        "name": "Respond Cap Halted",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1120,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "method": "GET",
+          "url": "={{ ($env.GSHEETS_BASE_URL || 'https://sheets.googleapis.com') + '/v4/spreadsheets/' + ($env.CONTENT_SHEET_ID || 'sheet_content') + '/values/PromptFeedbackMemory!A:D' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          }
+        },
+        "id": "cf-read-fb",
+        "name": "Read PromptFeedbackMemory (Sheets v4)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          880,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "let reqBody = {};\ntry { reqBody = $('Produce Video Webhook').first().json.body || $('Produce Video Webhook').first().json || {}; } catch {}\nconst res = $('Atomic Budget Reserve ($2.15)').first().json;\nconst rows = ($input.first().json.values || []).slice(1);\nconst winningHooks = rows.slice(-3).map((r) => ({ date: r[0], topHook: r[1], bestRetention3s: Number(r[2] || 0) }));\nreturn [{ json: {\n  today: new Date().toISOString().slice(0, 10),\n  reservationId: res.reservationId,\n  dailyCapUsd: res.dailyCapUsd,\n  topic: String(reqBody.topic || 'How B2B teams eliminate duplicate CRM entries with n8n'),\n  channelGroup: String(reqBody.channelGroup || 'AI Ops Daily'),\n  scheduledAt: String(reqBody.scheduledAt || '2026-12-19T18:00:00Z'),\n  winningHooks\n} }];"
+        },
+        "id": "cf-prep-prompt",
+        "name": "Inject Feedback Into Prompt",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1100,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.OPENAI_BASE_URL || 'https://api.openai.com') + '/v1/chat/completions' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.OPENAI_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ model: 'gpt-4o-mini', response_format: { type: 'json_object' }, messages: [{ role: 'system', content: 'Assess claim risk (0-100) and generate strict JSON: {factScore, hook, narrationScript, visualPrompt, captions, slug, socialCaption}. Use winningHooks when available.' }, { role: 'user', content: JSON.stringify({ topic: $json.topic, winningHooks: $json.winningHooks }) }] }) }}"
+        },
+        "id": "cf-openai",
+        "name": "Claim-Risk & Script AI (OpenAI)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1320,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const ctx = $('Inject Feedback Into Prompt').first().json;\nconst raw = $input.first().json.choices?.[0]?.message?.content || '';\nif (!raw) throw new Error('SCHEMA_ERROR: Empty OpenAI script output');\nconst parsed = JSON.parse(raw.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim());\nconst factScore = Math.max(0, Math.min(100, Number(parsed.factScore ?? 0)));\nconst slug = String(parsed.slug || ctx.topic).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);\nreturn [{ json: {\n  ...ctx,\n  videoId: `vid_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,\n  factScore,\n  factPassed: factScore >= 85,\n  hook: String(parsed.hook || ctx.topic),\n  narrationScript: String(parsed.narrationScript || ctx.topic),\n  visualPrompt: String(parsed.visualPrompt || ctx.topic),\n  captions: Array.isArray(parsed.captions) ? parsed.captions : [String(parsed.hook || ctx.topic)],\n  slug,\n  socialCaption: String(parsed.socialCaption || ctx.topic)\n} }];"
+        },
+        "id": "cf-parse",
+        "name": "Parse Script & Score JSON",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1540,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cf-c2",
+                "leftValue": "={{ $json.factPassed }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cf-gate",
+        "name": "Fact Score >= 85?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1760,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.STATE_STORE_BASE_URL || 'http://127.0.0.1:4100') + '/_state/budget/settle' }}",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ reservationId: $json.reservationId, actualCostUsd: 0.06 }) }}"
+        },
+        "id": "cf-refund",
+        "name": "Settle $0.06 & Refund $2.09",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2000,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GSHEETS_BASE_URL || 'https://sheets.googleapis.com') + '/v4/spreadsheets/' + ($env.CONTENT_SHEET_ID || 'sheet_content') + '/values/CostAndPublishLedger!A:I:append?valueInputOption=USER_ENTERED' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ values: [[$('Parse Script & Score JSON').first().json.today, $('Parse Script & Score JSON').first().json.reservationId, '', $('Parse Script & Score JSON').first().json.slug, $('Parse Script & Score JSON').first().json.topic, $('Parse Script & Score JSON').first().json.factScore, 0.06, 'BLOCKED_FACT_CHECK', '']] }) }}"
+        },
+        "id": "cf-log-halt",
+        "name": "Log Blocked Run (Sheets v4)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2240,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'BLOCKED_FACT_CHECK', factScore: $('Parse Script & Score JSON').first().json.factScore, actualEstimatedCostUsd: 0.06, refundedUsd: 2.09, committedUsd: $('Settle $0.06 & Refund $2.09').first().json.committedUsd }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "cf-resp-halt",
+        "name": "Respond Fact-Check Blocked",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          2480,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.ELEVENLABS_BASE_URL || 'https://api.elevenlabs.io') + '/v1/text-to-speech/default' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "xi-api-key",
+                "value": "={{ $env.ELEVENLABS_API_KEY || 'sandbox-key' }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ text: $json.narrationScript, model_id: 'eleven_turbo_v2_5' }) }}"
+        },
+        "id": "cf-voice",
+        "name": "ElevenLabs Adapter",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2000,
+          260
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.RUNWAY_BASE_URL || 'https://api.dev.runwayml.com') + '/v1/image_to_video' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.RUNWAY_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ promptText: $json.visualPrompt, ratio: '768:1280', duration: 5 }) }}"
+        },
+        "id": "cf-runway",
+        "name": "Runway Visuals Adapter",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2000,
+          420
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "combine",
+          "combineBy": "combineByPosition"
+        },
+        "id": "cf-merge",
+        "name": "Merge Audio & Visuals",
+        "type": "n8n-nodes-base.merge",
+        "typeVersion": 3,
+        "position": [
+          2240,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const script = $('Parse Script & Score JSON').first().json;\nconst merged = $input.first().json || {};\nconst voiceUrl = merged.audio_url;\nconst brollUrl = Array.isArray(merged.output) ? merged.output[0] : merged.video_url;\nif (!voiceUrl || !brollUrl) throw new Error('ASSET_ERROR: Missing voiceUrl or brollUrl');\nreturn [{ json: { ...script, voiceUrl, brollUrl } }];"
+        },
+        "id": "cf-assemble",
+        "name": "Assemble 9:16 Render Payload",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2460,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.CREATOMATE_BASE_URL || 'https://api.creatomate.com') + '/v1/renders' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.CREATOMATE_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ template_id: $env.CREATOMATE_TEMPLATE_9X16 || 'tpl_9x16', modifications: { audio: $json.voiceUrl, video: $json.brollUrl, captions: $json.captions } }) }}"
+        },
+        "id": "cf-creatomate",
+        "name": "Creatomate Render Adapter",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2680,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GDRIVE_BASE_URL || 'https://www.googleapis.com') + '/upload/drive/v3/files' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ name: $('Assemble 9:16 Render Payload').first().json.slug + '_1080p_9x16.mp4', sourceUrl: Array.isArray($json) ? $json[0].url : $json.url }) }}"
+        },
+        "id": "cf-drive",
+        "name": "Archive Master (Drive Adapter)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2900,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.STATE_STORE_BASE_URL || 'http://127.0.0.1:4100') + '/_state/budget/settle' }}",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ reservationId: $('Assemble 9:16 Render Payload').first().json.reservationId, actualCostUsd: 2.15 }) }}"
+        },
+        "id": "cf-settle",
+        "name": "Settle $2.15 Budget Lock",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3120,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.STATE_STORE_BASE_URL || 'http://127.0.0.1:4100') + '/_state/video-reviews' }}",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ videoId: $('Assemble 9:16 Render Payload').first().json.videoId, slug: $('Assemble 9:16 Render Payload').first().json.slug, topic: $('Assemble 9:16 Render Payload').first().json.topic, hook: $('Assemble 9:16 Render Payload').first().json.hook, mediaUrl: $('Archive Master (Drive Adapter)').first().json.webViewLink, caption: $('Assemble 9:16 Render Payload').first().json.socialCaption, scheduledAt: $('Assemble 9:16 Render Payload').first().json.scheduledAt }) }}"
+        },
+        "id": "cf-save-review",
+        "name": "Persist Pending Video Review",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3340,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.SLACK_BASE_URL || 'https://slack.com') + '/api/chat.postMessage' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.SLACK_BOT_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ channel: $env.SLACK_REVIEW_CHANNEL_ID || '#content-review', text: 'Review Video: ' + $('Assemble 9:16 Render Payload').first().json.hook, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '*Ready for Review* (' + $('Assemble 9:16 Render Payload').first().json.videoId + ')\\n*Hook:* ' + $('Assemble 9:16 Render Payload').first().json.hook + '\\n*Preview:* ' + $('Archive Master (Drive Adapter)').first().json.webViewLink } }, { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: 'Approve & Schedule' }, style: 'primary', action_id: 'clipforge_approve', value: $('Assemble 9:16 Render Payload').first().json.videoId }, { type: 'button', text: { type: 'plain_text', text: 'Hold Draft' }, style: 'danger', action_id: 'clipforge_hold', value: $('Assemble 9:16 Render Payload').first().json.videoId }] }] }) }}"
+        },
+        "id": "cf-review-slack",
+        "name": "Post Slack Block Kit Review",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3560,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GSHEETS_BASE_URL || 'https://sheets.googleapis.com') + '/v4/spreadsheets/' + ($env.CONTENT_SHEET_ID || 'sheet_content') + '/values/CostAndPublishLedger!A:I:append?valueInputOption=USER_ENTERED' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ values: [[$('Assemble 9:16 Render Payload').first().json.today, $('Assemble 9:16 Render Payload').first().json.reservationId, $('Assemble 9:16 Render Payload').first().json.videoId, $('Assemble 9:16 Render Payload').first().json.slug, $('Assemble 9:16 Render Payload').first().json.topic, $('Assemble 9:16 Render Payload').first().json.factScore, 2.15, 'READY_FOR_REVIEW', $('Archive Master (Drive Adapter)').first().json.webViewLink]] }) }}"
+        },
+        "id": "cf-ledger-write",
+        "name": "Log $2.15 Ledger (Sheets v4)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3780,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'READY_FOR_REVIEW', videoId: $('Assemble 9:16 Render Payload').first().json.videoId, slug: $('Assemble 9:16 Render Payload').first().json.slug, hook: $('Assemble 9:16 Render Payload').first().json.hook, factScore: $('Assemble 9:16 Render Payload').first().json.factScore, estimatedCostUsd: 2.15, committedUsd: $('Settle $2.15 Budget Lock').first().json.committedUsd, dailyCapUsd: $('Assemble 9:16 Render Payload').first().json.dailyCapUsd, driveUrl: $('Archive Master (Drive Adapter)').first().json.webViewLink, feedbackHooksUsed: $('Assemble 9:16 Render Payload').first().json.winningHooks.length }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "cf-resp-ok",
+        "name": "Respond Ready For Review",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          4000,
+          340
+        ]
+      }
+    ],
+    "connections": {
+      "Daily Content Schedule": {
+        "main": [
+          [
+            {
+              "node": "Atomic Budget Reserve ($2.15)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Produce Video Webhook": {
+        "main": [
+          [
+            {
+              "node": "Atomic Budget Reserve ($2.15)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Atomic Budget Reserve ($2.15)": {
+        "main": [
+          [
+            {
+              "node": "Budget Reserved?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Budget Reserved?": {
+        "main": [
+          [
+            {
+              "node": "Read PromptFeedbackMemory (Sheets v4)",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Alert Atomic Cap Halt",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Alert Atomic Cap Halt": {
+        "main": [
+          [
+            {
+              "node": "Respond Cap Halted",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Read PromptFeedbackMemory (Sheets v4)": {
+        "main": [
+          [
+            {
+              "node": "Inject Feedback Into Prompt",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Inject Feedback Into Prompt": {
+        "main": [
+          [
+            {
+              "node": "Claim-Risk & Script AI (OpenAI)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Claim-Risk & Script AI (OpenAI)": {
+        "main": [
+          [
+            {
+              "node": "Parse Script & Score JSON",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Parse Script & Score JSON": {
+        "main": [
+          [
+            {
+              "node": "Fact Score >= 85?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Fact Score >= 85?": {
+        "main": [
+          [
+            {
+              "node": "ElevenLabs Adapter",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Runway Visuals Adapter",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Settle $0.06 & Refund $2.09",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Settle $0.06 & Refund $2.09": {
+        "main": [
+          [
+            {
+              "node": "Log Blocked Run (Sheets v4)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log Blocked Run (Sheets v4)": {
+        "main": [
+          [
+            {
+              "node": "Respond Fact-Check Blocked",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "ElevenLabs Adapter": {
+        "main": [
+          [
+            {
+              "node": "Merge Audio & Visuals",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Runway Visuals Adapter": {
+        "main": [
+          [
+            {
+              "node": "Merge Audio & Visuals",
+              "type": "main",
+              "index": 1
+            }
+          ]
+        ]
+      },
+      "Merge Audio & Visuals": {
+        "main": [
+          [
+            {
+              "node": "Assemble 9:16 Render Payload",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Assemble 9:16 Render Payload": {
+        "main": [
+          [
+            {
+              "node": "Creatomate Render Adapter",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Creatomate Render Adapter": {
+        "main": [
+          [
+            {
+              "node": "Archive Master (Drive Adapter)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Archive Master (Drive Adapter)": {
+        "main": [
+          [
+            {
+              "node": "Settle $2.15 Budget Lock",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Settle $2.15 Budget Lock": {
+        "main": [
+          [
+            {
+              "node": "Persist Pending Video Review",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Persist Pending Video Review": {
+        "main": [
+          [
+            {
+              "node": "Post Slack Block Kit Review",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Post Slack Block Kit Review": {
+        "main": [
+          [
+            {
+              "node": "Log $2.15 Ledger (Sheets v4)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log $2.15 Ledger (Sheets v4)": {
+        "main": [
+          [
+            {
+              "node": "Respond Ready For Review",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1"
+    },
+    "staticData": {
+      "node:Daily Content Schedule": {
+        "recurrenceRules": [
+          null
+        ],
+        "recurrenceRuleSignatures": [
+          "hours:24"
+        ]
+      }
+    },
+    "nodeGroups": [],
+    "pinData": null,
+    "triggerCount": 2,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]

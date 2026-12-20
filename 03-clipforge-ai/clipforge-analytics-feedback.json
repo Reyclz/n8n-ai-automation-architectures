@@ -1,0 +1,223 @@
+[
+  {
+    "id": "clipforgeAnalytic0001",
+    "name": "ClipForge AI - Nightly 24h Hook Retention Feedback Loop",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "content": "## NIGHTLY ANALYTICS FEEDBACK LOOP (SHEETS v4 2D WRITE)\nPulls 24h 3s hook retention metrics, ranks top 3 hooks, and writes standard Sheets v4 2D rows to PromptFeedbackMemory — read back by ClipForge Video Pipeline on the next run.",
+          "height": 170,
+          "width": 1000,
+          "color": 5
+        },
+        "id": "ca-note",
+        "name": "Analytics Loop Overview",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          140,
+          60
+        ]
+      },
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "hours",
+                "hoursInterval": 24
+              }
+            ]
+          }
+        },
+        "id": "ca-sched",
+        "name": "Nightly Analytics Cron",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          180,
+          260
+        ]
+      },
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "clipforge/sync-analytics",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "ca-wh",
+        "name": "Manual Analytics Sync Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          180,
+          420
+        ],
+        "webhookId": "clipforge-sync-analytics-v2"
+      },
+      {
+        "parameters": {
+          "method": "GET",
+          "url": "={{ ($env.BUFFER_BASE_URL || 'https://api.bufferapp.com') + '/1/analytics/posts.json' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.BUFFER_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          }
+        },
+        "id": "ca-fetch",
+        "name": "Fetch 24h Post Metrics",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          440,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const posts = $input.first().json.posts || [];\nconst ranked = [...posts].sort((a, b) => Number(b.hookRetention3s || 0) - Number(a.hookRetention3s || 0)).slice(0, 3);\nreturn [{ json: { date: new Date().toISOString().slice(0, 10), topHook: ranked[0]?.hook || 'N/A', bestRetention3s: ranked[0]?.hookRetention3s || 0, rankedHooksJson: JSON.stringify(ranked) } }];"
+        },
+        "id": "ca-rank",
+        "name": "Rank Winning Hook Patterns",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          680,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GSHEETS_BASE_URL || 'https://sheets.googleapis.com') + '/v4/spreadsheets/' + ($env.CONTENT_SHEET_ID || 'sheet_content') + '/values/PromptFeedbackMemory!A:D:append?valueInputOption=USER_ENTERED' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ values: [[$json.date, $json.topHook, $json.bestRetention3s, $json.rankedHooksJson]] }) }}"
+        },
+        "id": "ca-save",
+        "name": "Write PromptFeedbackMemory (Sheets v4)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          920,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'feedback_synced', topHook: $('Rank Winning Hook Patterns').first().json.topHook, bestRetention3s: $('Rank Winning Hook Patterns').first().json.bestRetention3s }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "ca-resp",
+        "name": "Respond Feedback Synced",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1160,
+          340
+        ]
+      }
+    ],
+    "connections": {
+      "Nightly Analytics Cron": {
+        "main": [
+          [
+            {
+              "node": "Fetch 24h Post Metrics",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Manual Analytics Sync Webhook": {
+        "main": [
+          [
+            {
+              "node": "Fetch 24h Post Metrics",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Fetch 24h Post Metrics": {
+        "main": [
+          [
+            {
+              "node": "Rank Winning Hook Patterns",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Rank Winning Hook Patterns": {
+        "main": [
+          [
+            {
+              "node": "Write PromptFeedbackMemory (Sheets v4)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Write PromptFeedbackMemory (Sheets v4)": {
+        "main": [
+          [
+            {
+              "node": "Respond Feedback Synced",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1"
+    },
+    "staticData": {
+      "node:Nightly Analytics Cron": {
+        "recurrenceRules": [
+          null
+        ],
+        "recurrenceRuleSignatures": [
+          "hours:24"
+        ]
+      }
+    },
+    "nodeGroups": [],
+    "pinData": null,
+    "triggerCount": 2,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]

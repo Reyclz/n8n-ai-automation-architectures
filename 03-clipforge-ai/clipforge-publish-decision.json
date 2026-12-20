@@ -1,0 +1,411 @@
+[
+  {
+    "id": "clipforgePubDecsn0001",
+    "name": "ClipForge AI - Authenticated Anti-Replay Publish Callback",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "content": "## AUTHENTICATED ANTI-REPLAY PUBLISH CALLBACK\n1) Verifies x-publish-secret header (HTTP 401)\n2) Validates action in {'approve','hold'} (HTTP 400)\n3) Atomically claims server-stored videoId (HTTP 404 on forged ID, HTTP 409 on replay)\n4) Publishes ONLY server-stored mediaUrl & caption.",
+          "height": 175,
+          "width": 1220,
+          "color": 4
+        },
+        "id": "cp-note",
+        "name": "Publish Decision Security Overview",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          160,
+          60
+        ]
+      },
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "clipforge/publish-decision",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "cp-wh",
+        "name": "Publish Decision Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          180,
+          320
+        ],
+        "webhookId": "clipforge-publish-decision-v2"
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const item = $input.first().json;\nconst headers = item.headers || {};\nconst provided = String(headers['x-publish-secret'] || headers['X-Publish-Secret'] || '').trim();\nconst expected = String($env.PUBLISH_CALLBACK_SECRET || '').trim();\nif (!expected) {\n  return [{ json: { ok: false, httpCode: 500, error: 'SERVER_MISCONFIGURED: PUBLISH_CALLBACK_SECRET environment variable must be set' } }];\n}\nif (!provided || provided !== expected) {\n  return [{ json: { ok: false, httpCode: 401, error: 'UNAUTHORIZED: Missing or invalid x-publish-secret header' } }];\n}\nconst raw = item.body || item;\nconst action = String(raw.action || '').trim().toLowerCase();\nif (action !== 'approve' && action !== 'hold') {\n  return [{ json: { ok: false, httpCode: 400, error: `INVALID_ACTION: '${raw.action}' must be 'approve' or 'hold'` } }];\n}\nconst videoId = String(raw.videoId || '').trim();\nif (!videoId) return [{ json: { ok: false, httpCode: 400, error: 'MISSING_VIDEO_ID' } }];\nreturn [{ json: { ok: true, action, videoId } }];"
+        },
+        "id": "cp-val",
+        "name": "Verify Secret & Action",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          400,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cp-c1",
+                "leftValue": "={{ $json.ok }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cp-valid-if",
+        "name": "Auth & Action OK?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          620,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'error', error: $json.error }) }}",
+          "options": {
+            "responseCode": "={{ $json.httpCode }}"
+          }
+        },
+        "id": "cp-400",
+        "name": "Respond 401 / 400 Error",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          860,
+          540
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.STATE_STORE_BASE_URL || 'http://127.0.0.1:4100') + '/_state/video-reviews/' + encodeURIComponent($json.videoId) + '/claim' }}",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ action: $json.action }) }}",
+          "options": {
+            "response": {
+              "response": {
+                "fullResponse": true,
+                "neverError": true
+              }
+            }
+          }
+        },
+        "id": "cp-claim",
+        "name": "Atomic Claim Video Review",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          860,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const resp = $input.first().json;\nconst statusCode = Number(resp.statusCode || 500);\nconst body = resp.body || {};\nif (statusCode !== 200) {\n  return [{ json: { claimed: false, httpCode: statusCode, code: body.code || 'CLAIM_FAILED', error: body.error || 'Video review claim failed' } }];\n}\nconst req = $('Verify Secret & Action').first().json;\nreturn [{ json: { claimed: true, action: req.action, videoId: body.videoId, mediaUrl: body.mediaUrl, caption: body.caption, scheduledAt: body.scheduledAt } }];"
+        },
+        "id": "cp-eval",
+        "name": "Check Video Claim State",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1080,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cp-c2",
+                "leftValue": "={{ $json.claimed }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cp-claimed-if",
+        "name": "Claim Succeeded?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1300,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'rejected_state', code: $json.code, error: $json.error }) }}",
+          "options": {
+            "responseCode": "={{ $json.httpCode }}"
+          }
+        },
+        "id": "cp-404-409",
+        "name": "Respond 404 / 409 State Error",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1540,
+          540
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cp-c3",
+                "leftValue": "={{ $json.action }}",
+                "rightValue": "approve",
+                "operator": {
+                  "type": "string",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cp-apr-if",
+        "name": "Approved to Publish?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1540,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.BUFFER_BASE_URL || 'https://api.bufferapp.com') + '/1/updates/create.json' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.BUFFER_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ channels: ['tiktok', 'youtube_shorts', 'instagram_reels'], mediaUrl: $json.mediaUrl, caption: $json.caption, scheduledAt: $json.scheduledAt }) }}"
+        },
+        "id": "cp-buffer",
+        "name": "Dispatch Social Adapter",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1780,
+          220
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'SCHEDULED_LIVE', videoId: $('Check Video Claim State').first().json.videoId, channels: ['tiktok', 'youtube_shorts', 'instagram_reels'] }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "cp-resp-ok",
+        "name": "Respond Scheduled Live",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          2020,
+          220
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'HELD_IN_DRIVE', videoId: $json.videoId }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "cp-resp-hold",
+        "name": "Respond Held In Drive",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1780,
+          420
+        ]
+      }
+    ],
+    "connections": {
+      "Publish Decision Webhook": {
+        "main": [
+          [
+            {
+              "node": "Verify Secret & Action",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Verify Secret & Action": {
+        "main": [
+          [
+            {
+              "node": "Auth & Action OK?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Auth & Action OK?": {
+        "main": [
+          [
+            {
+              "node": "Atomic Claim Video Review",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond 401 / 400 Error",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Atomic Claim Video Review": {
+        "main": [
+          [
+            {
+              "node": "Check Video Claim State",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Check Video Claim State": {
+        "main": [
+          [
+            {
+              "node": "Claim Succeeded?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Claim Succeeded?": {
+        "main": [
+          [
+            {
+              "node": "Approved to Publish?",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond 404 / 409 State Error",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Approved to Publish?": {
+        "main": [
+          [
+            {
+              "node": "Dispatch Social Adapter",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond Held In Drive",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Dispatch Social Adapter": {
+        "main": [
+          [
+            {
+              "node": "Respond Scheduled Live",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1"
+    },
+    "staticData": null,
+    "nodeGroups": [],
+    "pinData": null,
+    "triggerCount": 1,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]
