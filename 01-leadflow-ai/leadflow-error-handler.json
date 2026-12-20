@@ -1,0 +1,146 @@
+[
+  {
+    "id": "leadflowErrorHandler01",
+    "name": "LeadFlow AI - Error Handler & Dead-Letter Alert",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "content": "## PRODUCTION ERROR HANDLER\nTriggered automatically by n8n on unhandled exceptions (e.g., HubSpot 429). Classifies severity using httpCode + error message, alerts Slack #ops-alerts, and appends a standard Sheets v4 2D row to DeadLetterQueue.",
+          "height": 180,
+          "width": 780,
+          "color": 3
+        },
+        "id": "lf-err-note",
+        "name": "Error Monitor Overview",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          160,
+          100
+        ]
+      },
+      {
+        "parameters": {},
+        "id": "lf-err-trigger",
+        "name": "Global Error Trigger",
+        "type": "n8n-nodes-base.errorTrigger",
+        "typeVersion": 1,
+        "position": [
+          200,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const err = $input.first().json || {};\nconst msg = err.execution?.error?.message || err.message || 'Unknown workflow error';\nconst httpCode = Number(err.execution?.error?.httpCode || 0);\nconst severity = (httpCode === 429 || httpCode === 503 || httpCode === 504 || /429|too many requests|rate limit|timeout|ECONNRESET|503|temporarily unavailable/i.test(msg)) ? 'TRANSIENT_RETRYABLE' : 'CRITICAL_ACTION_REQUIRED';\nreturn [{ json: {\n  timestamp: new Date().toISOString(),\n  workflowName: err.workflow?.name || 'LeadFlow AI',\n  executionId: String(err.execution?.id || 'unknown'),\n  failedNode: err.execution?.lastNodeExecuted || 'unknown',\n  httpCode,\n  severity,\n  message: msg\n} }];"
+        },
+        "id": "lf-err-classify",
+        "name": "Classify Incident Severity",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          440,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.SLACK_BASE_URL || 'https://slack.com') + '/api/chat.postMessage' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.SLACK_BOT_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ channel: $env.SLACK_ALERTS_CHANNEL_ID || '#ops-alerts', text: '[LeadFlow AI Failure][' + $json.severity + '] Node: ' + $json.failedNode + ' | Exec: ' + $json.executionId + ' | Error: ' + $json.message }) }}"
+        },
+        "id": "lf-err-slack",
+        "name": "Alert Slack Ops Channel",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          700,
+          240
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GSHEETS_BASE_URL || 'https://sheets.googleapis.com') + '/v4/spreadsheets/' + ($env.AUDIT_SHEET_ID || 'sheet_audit') + '/values/DeadLetterQueue!A:G:append?valueInputOption=USER_ENTERED' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ values: [[$json.timestamp, $json.workflowName, $json.executionId, $json.failedNode, $json.httpCode, $json.severity, $json.message]] }) }}"
+        },
+        "id": "lf-err-dlq",
+        "name": "Log to Dead-Letter Queue",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          700,
+          420
+        ]
+      }
+    ],
+    "connections": {
+      "Global Error Trigger": {
+        "main": [
+          [
+            {
+              "node": "Classify Incident Severity",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Classify Incident Severity": {
+        "main": [
+          [
+            {
+              "node": "Alert Slack Ops Channel",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Log to Dead-Letter Queue",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1"
+    },
+    "staticData": null,
+    "nodeGroups": [],
+    "pinData": null,
+    "triggerCount": 0,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]

@@ -1,0 +1,485 @@
+[
+  {
+    "id": "leadflowHitlDecsn0001",
+    "name": "LeadFlow AI - Authenticated & Anti-Replay Slack HITL Callback",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "content": "## AUTHENTICATED ANTI-REPLAY HITL CALLBACK\n1) Verifies x-hitl-secret header (HTTP 401 on missing/wrong secret)\n2) Strictly validates action in {'approve','reject'} (HTTP 400 on typos)\n3) Atomically claims server-stored approvalId (HTTP 404 on forged ID, HTTP 409 on replay)\n4) Encodes RFC-2822 base64url MIME from server-stored draft before Gmail send.",
+          "height": 180,
+          "width": 1240,
+          "color": 4
+        },
+        "id": "lh-note",
+        "name": "HITL Security & Anti-Replay Overview",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          160,
+          60
+        ]
+      },
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "leadflow/hitl-decision",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "lh-wh",
+        "name": "HITL Decision Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          180,
+          320
+        ],
+        "webhookId": "leadflow-hitl-decision-v2"
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const item = $input.first().json;\nconst headers = item.headers || {};\nconst provided = String(headers['x-hitl-secret'] || headers['X-Hitl-Secret'] || '').trim();\nconst expected = String($env.HITL_CALLBACK_SECRET || '').trim();\nif (!expected) {\n  return [{ json: { ok: false, httpCode: 500, error: 'SERVER_MISCONFIGURED: HITL_CALLBACK_SECRET environment variable must be set' } }];\n}\nif (!provided || provided !== expected) {\n  return [{ json: { ok: false, httpCode: 401, error: 'UNAUTHORIZED: Missing or invalid x-hitl-secret header' } }];\n}\nconst raw = item.body || item;\nconst action = String(raw.action || '').trim().toLowerCase();\nif (action !== 'approve' && action !== 'reject') {\n  return [{ json: { ok: false, httpCode: 400, error: `INVALID_ACTION: '${raw.action}' must be strictly 'approve' or 'reject'` } }];\n}\nconst approvalId = String(raw.approvalId || '').trim();\nif (!approvalId) {\n  return [{ json: { ok: false, httpCode: 400, error: 'MISSING_APPROVAL_ID: approvalId is required' } }];\n}\nreturn [{ json: { ok: true, action, approvalId, reviewer: String(raw.reviewer || 'Sales Rep') } }];"
+        },
+        "id": "lh-auth",
+        "name": "Verify Secret & Action",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          400,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "lh-c1",
+                "leftValue": "={{ $json.ok }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "lh-auth-if",
+        "name": "Auth & Input OK?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          620,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'error', error: $json.error }) }}",
+          "options": {
+            "responseCode": "={{ $json.httpCode }}"
+          }
+        },
+        "id": "lh-resp-err",
+        "name": "Respond 401 / 400 Error",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          860,
+          540
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.STATE_STORE_BASE_URL || 'http://127.0.0.1:4100') + '/_state/hitl-approvals/' + encodeURIComponent($json.approvalId) + '/claim' }}",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ action: $json.action, reviewer: $json.reviewer }) }}",
+          "options": {
+            "response": {
+              "response": {
+                "fullResponse": true,
+                "neverError": true
+              }
+            }
+          }
+        },
+        "id": "lh-claim",
+        "name": "Atomic Claim Approval State",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          860,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const resp = $input.first().json;\nconst statusCode = Number(resp.statusCode || 500);\nconst body = resp.body || {};\nif (statusCode !== 200) {\n  return [{ json: { claimed: false, httpCode: statusCode, error: body.error || 'Approval state claim failed', code: body.code || 'CLAIM_FAILED' } }];\n}\nconst req = $('Verify Secret & Action').first().json;\nconst mime = `To: ${body.email}\\r\\nSubject: ${body.subject}\\r\\nContent-Type: text/plain; charset=utf-8\\r\\n\\r\\n${body.draftBody}`;\nconst rawBase64Url = Buffer.from(mime, 'utf8').toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');\nreturn [{ json: { claimed: true, action: req.action, approvalId: body.approvalId, email: body.email, company: body.company, tier: body.tier, score: body.score, subject: body.subject, reviewer: body.reviewer, rawBase64Url } }];"
+        },
+        "id": "lh-eval-claim",
+        "name": "Check Claim & Build MIME",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1080,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "lh-c2",
+                "leftValue": "={{ $json.claimed }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "lh-claimed-if",
+        "name": "Claim Succeeded?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1300,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'rejected_state', code: $json.code, error: $json.error }) }}",
+          "options": {
+            "responseCode": "={{ $json.httpCode }}"
+          }
+        },
+        "id": "lh-resp-404-409",
+        "name": "Respond 404 / 409 State Error",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1540,
+          540
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "lh-c3",
+                "leftValue": "={{ $json.action }}",
+                "rightValue": "approve",
+                "operator": {
+                  "type": "string",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "lh-apr-if",
+        "name": "Approved by Human?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1540,
+          320
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GMAIL_BASE_URL || 'https://gmail.googleapis.com') + '/gmail/v1/users/me/messages/send' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ raw: $json.rawBase64Url }) }}"
+        },
+        "id": "lh-gmail",
+        "name": "Send Gmail RFC-2822 MIME",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1780,
+          220
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GSHEETS_BASE_URL || 'https://sheets.googleapis.com') + '/v4/spreadsheets/' + ($env.AUDIT_SHEET_ID || 'sheet_audit') + '/values/AuditLog!A:I:append?valueInputOption=USER_ENTERED' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ values: [[new Date().toISOString(), $('Check Claim & Build MIME').first().json.approvalId, $('Check Claim & Build MIME').first().json.email, $('Check Claim & Build MIME').first().json.company, $('Check Claim & Build MIME').first().json.tier, $('Check Claim & Build MIME').first().json.score, 'APPROVED_AND_SENT', $('Check Claim & Build MIME').first().json.reviewer, $json.id || '']] }) }}"
+        },
+        "id": "lh-audit-ok",
+        "name": "Log Approved to Sheets v4",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2020,
+          220
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'APPROVED_AND_SENT', approvalId: $('Check Claim & Build MIME').first().json.approvalId, gmailId: $('Send Gmail RFC-2822 MIME').first().json.id }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "lh-resp-ok",
+        "name": "Respond Approved & Sent",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          2260,
+          220
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GSHEETS_BASE_URL || 'https://sheets.googleapis.com') + '/v4/spreadsheets/' + ($env.AUDIT_SHEET_ID || 'sheet_audit') + '/values/AuditLog!A:I:append?valueInputOption=USER_ENTERED' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ values: [[new Date().toISOString(), $json.approvalId, $json.email, $json.company, $json.tier, $json.score, 'REJECTED_BY_HUMAN', $json.reviewer, '']] }) }}"
+        },
+        "id": "lh-audit-rej",
+        "name": "Log Rejected to Sheets v4",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1780,
+          440
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'REJECTED_BY_HUMAN', approvalId: $('Check Claim & Build MIME').first().json.approvalId }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "lh-resp-rej",
+        "name": "Respond Rejected by Human",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          2020,
+          440
+        ]
+      }
+    ],
+    "connections": {
+      "HITL Decision Webhook": {
+        "main": [
+          [
+            {
+              "node": "Verify Secret & Action",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Verify Secret & Action": {
+        "main": [
+          [
+            {
+              "node": "Auth & Input OK?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Auth & Input OK?": {
+        "main": [
+          [
+            {
+              "node": "Atomic Claim Approval State",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond 401 / 400 Error",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Atomic Claim Approval State": {
+        "main": [
+          [
+            {
+              "node": "Check Claim & Build MIME",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Check Claim & Build MIME": {
+        "main": [
+          [
+            {
+              "node": "Claim Succeeded?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Claim Succeeded?": {
+        "main": [
+          [
+            {
+              "node": "Approved by Human?",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond 404 / 409 State Error",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Approved by Human?": {
+        "main": [
+          [
+            {
+              "node": "Send Gmail RFC-2822 MIME",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Log Rejected to Sheets v4",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Send Gmail RFC-2822 MIME": {
+        "main": [
+          [
+            {
+              "node": "Log Approved to Sheets v4",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log Approved to Sheets v4": {
+        "main": [
+          [
+            {
+              "node": "Respond Approved & Sent",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log Rejected to Sheets v4": {
+        "main": [
+          [
+            {
+              "node": "Respond Rejected by Human",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1"
+    },
+    "staticData": null,
+    "nodeGroups": [],
+    "pinData": null,
+    "triggerCount": 1,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]

@@ -1,0 +1,681 @@
+[
+  {
+    "id": "leadflowMainPipe00001",
+    "name": "LeadFlow AI - Main B2B Qualification, HubSpot Sync & Slack HITL",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "content": "## 1. STRICT EMAIL VALIDATION & ROLLING 24H DEDUP\nEnforces RFC-style email regex (HTTP 400 on malformed emails) and checks a true rolling 24-hour timestamp window (last_leadflow_at) in HubSpot before calling OpenAI.",
+          "height": 185,
+          "width": 940,
+          "color": 5
+        },
+        "id": "lf-note-1",
+        "name": "Stage 1: Validation & Rolling 24h Dedup",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          140,
+          80
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## 2. APOLLO ENRICHMENT, STRICT OPENAI JSON & HUBSPOT UPSERT\nEnriches company metadata, parses OpenAI JSON scoring (HOT/WARM/COLD), encodes RFC-2822 base64url MIME for Gmail, and upserts HubSpot contact with ISO timestamp.",
+          "height": 185,
+          "width": 940,
+          "color": 6
+        },
+        "id": "lf-note-2",
+        "name": "Stage 2: Enrichment, AI & CRM",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          1120,
+          80
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## 3. TIER ROUTER, SLACK BLOCK KIT REVIEW PAYLOAD & STATEFUL HITL QUEUE\nHOT/WARM (>=50) persists server-side approval state + posts Slack Block Kit review payload (live clicks require Slack Signing Secret + form adapter). COLD (<50) creates Gmail Draft + Sheets v4 row.",
+          "height": 185,
+          "width": 940,
+          "color": 4
+        },
+        "id": "lf-note-3",
+        "name": "Stage 3: Tier Router & Stateful HITL",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          2100,
+          80
+        ]
+      },
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "leadflow/inbound",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "lf-webhook",
+        "name": "Inbound Lead Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          180,
+          340
+        ],
+        "webhookId": "leadflow-inbound-real-v2"
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const raw = $input.first().json.body || $input.first().json;\nconst email = String(raw.email || '').trim().toLowerCase();\nconst EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$/i;\nif (!EMAIL_RE.test(email)) {\n  return [{ json: { valid: false, error: `VALIDATION_ERROR: Invalid email format '${raw.email || ''}'` } }];\n}\nconst domain = email.split('@')[1];\nconst nowIso = new Date().toISOString();\nreturn [{ json: {\n  valid: true,\n  firstName: String(raw.firstName || 'Prospect').trim(),\n  lastName: String(raw.lastName || '').trim(),\n  email,\n  domain,\n  company: String(raw.company || domain).trim(),\n  role: String(raw.role || 'Operations').trim(),\n  budget: String(raw.budget || 'Not specified').trim(),\n  source: String(raw.source || 'Web Form').trim(),\n  message: String(raw.message || '').trim(),\n  timeline: String(raw.timeline || '30 days').trim(),\n  receivedAt: nowIso\n} }];"
+        },
+        "id": "lf-normalize",
+        "name": "Normalize & Validate Lead",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          400,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "c-valid",
+                "leftValue": "={{ $json.valid }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "lf-valid-if",
+        "name": "Payload Valid?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          620,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'validation_error', error: $json.error }) }}",
+          "options": {
+            "responseCode": 400
+          }
+        },
+        "id": "lf-resp-400",
+        "name": "Respond 400 Invalid Email",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          840,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.HUBSPOT_BASE_URL || 'https://api.hubapi.com') + '/crm/v3/objects/contacts/search' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.HUBSPOT_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'email', operator: 'EQ', value: $json.email }] }], properties: ['email', 'last_leadflow_at', 'ai_lead_score'] }) }}"
+        },
+        "id": "lf-hs-search",
+        "name": "Search HubSpot Duplicate",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          840,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const lead = $('Normalize & Validate Lead').first().json;\nconst res = $input.first().json || {};\nconst firstContact = Array.isArray(res.results) && res.results.length > 0 ? res.results[0] : null;\nconst lastAt = firstContact?.properties?.last_leadflow_at || '';\nconst WINDOW_MS = 24 * 60 * 60 * 1000;\nconst lastMs = lastAt ? Date.parse(lastAt) : NaN;\nconst ageMs = Number.isFinite(lastMs) ? (Date.parse(lead.receivedAt) - lastMs) : Infinity;\nconst isDuplicate = ageMs >= 0 && ageMs < WINDOW_MS;\nreturn [{ json: { ...lead, isDuplicate, lastLeadflowAt: lastAt || null, ageMs: Number.isFinite(ageMs) ? ageMs : null, existingContactId: firstContact?.id || null } }];"
+        },
+        "id": "lf-eval-dedup",
+        "name": "Evaluate Rolling 24h Window",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1060,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "c-dup",
+                "leftValue": "={{ $json.isDuplicate }}",
+                "rightValue": false,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "lf-dup-if",
+        "name": "Is New Submission?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1280,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'duplicate_skipped', email: $json.email, lastLeadflowAt: $json.lastLeadflowAt, windowHours: 24 }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "lf-resp-dup",
+        "name": "Respond Duplicate Skipped",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1500,
+          560
+        ]
+      },
+      {
+        "parameters": {
+          "method": "GET",
+          "url": "={{ ($env.APOLLO_BASE_URL || 'https://api.apollo.io') + '/v1/organizations/enrich?domain=' + encodeURIComponent($json.domain) }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "X-Api-Key",
+                "value": "={{ $env.APOLLO_API_KEY || 'sandbox-key' }}"
+              }
+            ]
+          }
+        },
+        "id": "lf-apollo",
+        "name": "Enrich Company (Apollo)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1500,
+          340
+        ],
+        "onError": "continueRegularOutput"
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.OPENAI_BASE_URL || 'https://api.openai.com') + '/v1/chat/completions' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.OPENAI_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ model: 'gpt-4o-mini', response_format: { type: 'json_object' }, temperature: 0.2, messages: [{ role: 'system', content: 'Score B2B lead 0-100, assign tier HOT/WARM/COLD, summarize ICP signals, and draft personalized outreach email. Return strict JSON: {score, tier, icpReason, subject, draftBody}.' }, { role: 'user', content: JSON.stringify({ lead: $('Normalize & Validate Lead').first().json, company: $json.organization || {} }) }] }) }}"
+        },
+        "id": "lf-openai",
+        "name": "AI Lead Scoring & Draft (OpenAI)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1720,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const lead = $('Normalize & Validate Lead').first().json;\nconst rawContent = $input.first().json.choices?.[0]?.message?.content || '';\nif (!rawContent) throw new Error('SCHEMA_ERROR: Empty OpenAI content');\nconst cleaned = rawContent.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim();\nconst parsed = JSON.parse(cleaned);\nconst score = Math.max(0, Math.min(100, Number(parsed.score)));\nif (!Number.isFinite(score)) throw new Error('SCHEMA_ERROR: Non-numeric score');\nconst tier = score >= 80 ? 'HOT' : score >= 50 ? 'WARM' : 'COLD';\nif (!parsed.subject || !parsed.draftBody) throw new Error('SCHEMA_ERROR: Missing subject or draftBody');\nconst approvalId = `apr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;\nconst coldSubject = `[Cold Nurture] ${parsed.subject}`;\nconst coldMime = `To: ${lead.email}\\r\\nSubject: ${coldSubject}\\r\\nContent-Type: text/plain; charset=utf-8\\r\\n\\r\\n${parsed.draftBody}`;\nconst coldRawBase64Url = Buffer.from(coldMime, 'utf8').toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');\nreturn [{ json: { ...lead, approvalId, score, tier, icpReason: String(parsed.icpReason || ''), subject: String(parsed.subject), draftBody: String(parsed.draftBody), coldRawBase64Url } }];"
+        },
+        "id": "lf-parse-ai",
+        "name": "Parse AI JSON & Build MIME",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1940,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.HUBSPOT_BASE_URL || 'https://api.hubapi.com') + '/crm/v3/objects/contacts' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.HUBSPOT_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ properties: { email: $json.email, firstname: $json.firstName, lastname: $json.lastName, company: $json.company, ai_lead_score: String($json.score), ai_lead_tier: $json.tier, last_leadflow_at: $json.receivedAt } }) }}"
+        },
+        "id": "lf-hs-upsert",
+        "name": "Upsert HubSpot Contact",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2160,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "c-hotwarm",
+                "leftValue": "={{ $('Parse AI JSON & Build MIME').first().json.score }}",
+                "rightValue": 50,
+                "operator": {
+                  "type": "number",
+                  "operation": "gte"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "lf-tier-if",
+        "name": "Score >= 50 (HOT/WARM)?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          2380,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.STATE_STORE_BASE_URL || 'http://127.0.0.1:4100') + '/_state/hitl-approvals' }}",
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ approvalId: $('Parse AI JSON & Build MIME').first().json.approvalId, email: $('Parse AI JSON & Build MIME').first().json.email, company: $('Parse AI JSON & Build MIME').first().json.company, tier: $('Parse AI JSON & Build MIME').first().json.tier, score: $('Parse AI JSON & Build MIME').first().json.score, subject: $('Parse AI JSON & Build MIME').first().json.subject, draftBody: $('Parse AI JSON & Build MIME').first().json.draftBody }) }}"
+        },
+        "id": "lf-save-hitl",
+        "name": "Persist Pending HITL State",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2620,
+          240
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.SLACK_BASE_URL || 'https://slack.com') + '/api/chat.postMessage' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.SLACK_BOT_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ channel: $env.SLACK_APPROVAL_CHANNEL_ID || '#sales-ai-approvals', text: 'HITL Approval Needed: ' + $('Parse AI JSON & Build MIME').first().json.company + ' (' + $('Parse AI JSON & Build MIME').first().json.score + '/100)', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '*[' + $('Parse AI JSON & Build MIME').first().json.tier + ' ' + $('Parse AI JSON & Build MIME').first().json.score + '/100]* ' + $('Parse AI JSON & Build MIME').first().json.firstName + ' @ ' + $('Parse AI JSON & Build MIME').first().json.company + '\\n*Subject:* ' + $('Parse AI JSON & Build MIME').first().json.subject } }, { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: 'Approve & Send Gmail' }, style: 'primary', action_id: 'leadflow_approve', value: $('Parse AI JSON & Build MIME').first().json.approvalId }, { type: 'button', text: { type: 'plain_text', text: 'Reject Draft' }, style: 'danger', action_id: 'leadflow_reject', value: $('Parse AI JSON & Build MIME').first().json.approvalId }] }] }) }}"
+        },
+        "id": "lf-slack-hitl",
+        "name": "Post Slack Block Kit Buttons",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2840,
+          240
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'WAITING_HITL_APPROVAL', approvalId: $('Parse AI JSON & Build MIME').first().json.approvalId, crmId: $('Upsert HubSpot Contact').first().json.id, email: $('Parse AI JSON & Build MIME').first().json.email, tier: $('Parse AI JSON & Build MIME').first().json.tier, score: $('Parse AI JSON & Build MIME').first().json.score }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "lf-resp-hitl",
+        "name": "Respond Waiting HITL",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          3060,
+          240
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GMAIL_BASE_URL || 'https://gmail.googleapis.com') + '/gmail/v1/users/me/drafts' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ message: { raw: $('Parse AI JSON & Build MIME').first().json.coldRawBase64Url } }) }}"
+        },
+        "id": "lf-cold-draft",
+        "name": "Create Gmail MIME Draft",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2620,
+          480
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GSHEETS_BASE_URL || 'https://sheets.googleapis.com') + '/v4/spreadsheets/' + ($env.AUDIT_SHEET_ID || 'sheet_audit') + '/values/AuditLog!A:I:append?valueInputOption=USER_ENTERED' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ values: [[new Date().toISOString(), '', $('Parse AI JSON & Build MIME').first().json.email, $('Parse AI JSON & Build MIME').first().json.company, 'COLD', $('Parse AI JSON & Build MIME').first().json.score, 'COLD_NURTURE_DRAFTED', 'auto', $json.id || '']] }) }}"
+        },
+        "id": "lf-cold-audit",
+        "name": "Append Sheets v4 AuditLog",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2840,
+          480
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'COLD_NURTURE_DRAFTED', email: $('Parse AI JSON & Build MIME').first().json.email, tier: 'COLD', score: $('Parse AI JSON & Build MIME').first().json.score }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "lf-resp-cold",
+        "name": "Respond Cold Drafted",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          3060,
+          480
+        ]
+      }
+    ],
+    "connections": {
+      "Inbound Lead Webhook": {
+        "main": [
+          [
+            {
+              "node": "Normalize & Validate Lead",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Normalize & Validate Lead": {
+        "main": [
+          [
+            {
+              "node": "Payload Valid?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Payload Valid?": {
+        "main": [
+          [
+            {
+              "node": "Search HubSpot Duplicate",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond 400 Invalid Email",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Search HubSpot Duplicate": {
+        "main": [
+          [
+            {
+              "node": "Evaluate Rolling 24h Window",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Evaluate Rolling 24h Window": {
+        "main": [
+          [
+            {
+              "node": "Is New Submission?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Is New Submission?": {
+        "main": [
+          [
+            {
+              "node": "Enrich Company (Apollo)",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond Duplicate Skipped",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Enrich Company (Apollo)": {
+        "main": [
+          [
+            {
+              "node": "AI Lead Scoring & Draft (OpenAI)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "AI Lead Scoring & Draft (OpenAI)": {
+        "main": [
+          [
+            {
+              "node": "Parse AI JSON & Build MIME",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Parse AI JSON & Build MIME": {
+        "main": [
+          [
+            {
+              "node": "Upsert HubSpot Contact",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Upsert HubSpot Contact": {
+        "main": [
+          [
+            {
+              "node": "Score >= 50 (HOT/WARM)?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Score >= 50 (HOT/WARM)?": {
+        "main": [
+          [
+            {
+              "node": "Persist Pending HITL State",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Create Gmail MIME Draft",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Persist Pending HITL State": {
+        "main": [
+          [
+            {
+              "node": "Post Slack Block Kit Buttons",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Post Slack Block Kit Buttons": {
+        "main": [
+          [
+            {
+              "node": "Respond Waiting HITL",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Create Gmail MIME Draft": {
+        "main": [
+          [
+            {
+              "node": "Append Sheets v4 AuditLog",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Append Sheets v4 AuditLog": {
+        "main": [
+          [
+            {
+              "node": "Respond Cold Drafted",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1",
+      "errorWorkflow": "leadflowErrorHandler01"
+    },
+    "staticData": null,
+    "nodeGroups": [],
+    "pinData": null,
+    "triggerCount": 1,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]
