@@ -1,0 +1,352 @@
+[
+  {
+    "id": "clinicdeskRemCron0001",
+    "name": "ClinicDesk AI - Multilingual T-48h / T-24h / T-3h Reminder Cron",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "content": "## SCHEDULED REMINDER ENGINE (OFFICIAL AIRTABLE filterByFormula + EN/FR/ZH TEMPLATES)\nQueries Airtable with official filterByFormula, dispatches localized EN/FR/ZH WhatsApp reminders for every due booking, and PATCHes sent flags + NextReminderDue back to Airtable.",
+          "height": 175,
+          "width": 1220,
+          "color": 4
+        },
+        "id": "cr-note",
+        "name": "Reminder Cron Overview",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          140,
+          60
+        ]
+      },
+      {
+        "parameters": {
+          "rule": {
+            "interval": [
+              {
+                "field": "minutes",
+                "minutesInterval": 15
+              }
+            ]
+          }
+        },
+        "id": "cr-sched",
+        "name": "Every 15 Minutes Schedule",
+        "type": "n8n-nodes-base.scheduleTrigger",
+        "typeVersion": 1.2,
+        "position": [
+          180,
+          280
+        ]
+      },
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "clinicdesk/run-reminders",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "cr-wh",
+        "name": "Manual Run Trigger Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          180,
+          440
+        ],
+        "webhookId": "clinicdesk-run-reminders-v2"
+      },
+      {
+        "parameters": {
+          "method": "GET",
+          "url": "={{ ($env.AIRTABLE_BASE_URL || 'https://api.airtable.com') + '/v0/' + ($env.AIRTABLE_BASE_ID || 'appClinic') + '/AppointmentsAndReminders?filterByFormula=' + encodeURIComponent(\"AND({Status}='CONFIRMED',{NextReminderDue}<=NOW(),NOT(AND({Reminder48hSent},{Reminder24hSent},{Reminder3hSent})))\") }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.AIRTABLE_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          }
+        },
+        "id": "cr-fetch",
+        "name": "Fetch Due Bookings (filterByFormula)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          440,
+          360
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const records = $input.first().json.records || [];\nif (records.length === 0) return [{ json: { hasDue: false, processedCount: 0 } }];\nreturn records.map((r) => {\n  const f = r.fields || {};\n  const slotMs = new Date(f.SlotStart).getTime();\n  let stage = '48h';\n  let r48 = Boolean(f.Reminder48hSent);\n  let r24 = Boolean(f.Reminder24hSent);\n  let r3 = Boolean(f.Reminder3hSent);\n  let nextDue = null;\n  if (!r48) { stage = '48h'; r48 = true; nextDue = new Date(slotMs - 24 * 3600000).toISOString(); }\n  else if (!r24) { stage = '24h'; r24 = true; nextDue = new Date(slotMs - 3 * 3600000).toISOString(); }\n  else { stage = '3h'; r3 = true; nextDue = null; }\n  let text;\n  if (f.Locale === 'fr') {\n    text = `Rappel (${stage}) : votre rendez-vous (${f.Treatment}) est prévu le ${f.SlotStart}.`;\n  } else if (f.Locale === 'zh') {\n    text = `就诊前 ${stage} 提醒：您预约的「${f.Treatment}」时间为 ${f.SlotStart}，如需改期请直接回复本消息。`;\n  } else {\n    text = `Reminder (${stage}): your ${f.Treatment} appointment is scheduled for ${f.SlotStart}.`;\n  }\n  return { json: { hasDue: true, recordId: r.id, locale: f.Locale || 'en', phone: f.Phone, stage, localizedReminderText: text, Reminder48hSent: r48, Reminder24hSent: r24, Reminder3hSent: r3, NextReminderDue: nextDue } };\n});"
+        },
+        "id": "cr-compute",
+        "name": "Compute Stage & EN/FR/ZH Text",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          680,
+          360
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cr-c1",
+                "leftValue": "={{ $json.hasDue }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cr-if",
+        "name": "Any Reminders Due?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          900,
+          360
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.WHATSAPP_BASE_URL || 'https://graph.facebook.com') + '/v20.0/' + ($env.WHATSAPP_PHONE_ID || '100001') + '/messages' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.WHATSAPP_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ messaging_product: 'whatsapp', to: $json.phone, type: 'text', text: { body: $json.localizedReminderText } }) }}"
+        },
+        "id": "cr-send",
+        "name": "Dispatch Localized WhatsApp",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1140,
+          280
+        ]
+      },
+      {
+        "parameters": {
+          "method": "PATCH",
+          "url": "={{ ($env.AIRTABLE_BASE_URL || 'https://api.airtable.com') + '/v0/' + ($env.AIRTABLE_BASE_ID || 'appClinic') + '/AppointmentsAndReminders/' + $('Compute Stage & EN/FR/ZH Text').item.json.recordId }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.AIRTABLE_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ fields: { Reminder48hSent: $('Compute Stage & EN/FR/ZH Text').item.json.Reminder48hSent, Reminder24hSent: $('Compute Stage & EN/FR/ZH Text').item.json.Reminder24hSent, Reminder3hSent: $('Compute Stage & EN/FR/ZH Text').item.json.Reminder3hSent, NextReminderDue: $('Compute Stage & EN/FR/ZH Text').item.json.NextReminderDue } }) }}"
+        },
+        "id": "cr-patch",
+        "name": "Write Back Sent Flags (Airtable PATCH)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1380,
+          280
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const updated = $input.all().map((i) => ({ id: i.json.id, locale: i.json.fields?.Locale, Reminder48hSent: i.json.fields?.Reminder48hSent, NextReminderDue: i.json.fields?.NextReminderDue }));\nreturn [{ json: { status: 'reminders_dispatched', processedCount: updated.length, updated } }];"
+        },
+        "id": "cr-agg",
+        "name": "Summarize Dispatched Batch",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1620,
+          280
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify($json) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "cr-resp-ok",
+        "name": "Respond Reminders Sent",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1840,
+          280
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'no_due_reminders', processedCount: 0 }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "cr-resp-none",
+        "name": "Respond None Due",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          1140,
+          480
+        ]
+      }
+    ],
+    "connections": {
+      "Every 15 Minutes Schedule": {
+        "main": [
+          [
+            {
+              "node": "Fetch Due Bookings (filterByFormula)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Manual Run Trigger Webhook": {
+        "main": [
+          [
+            {
+              "node": "Fetch Due Bookings (filterByFormula)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Fetch Due Bookings (filterByFormula)": {
+        "main": [
+          [
+            {
+              "node": "Compute Stage & EN/FR/ZH Text",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Compute Stage & EN/FR/ZH Text": {
+        "main": [
+          [
+            {
+              "node": "Any Reminders Due?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Any Reminders Due?": {
+        "main": [
+          [
+            {
+              "node": "Dispatch Localized WhatsApp",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Respond None Due",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Dispatch Localized WhatsApp": {
+        "main": [
+          [
+            {
+              "node": "Write Back Sent Flags (Airtable PATCH)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Write Back Sent Flags (Airtable PATCH)": {
+        "main": [
+          [
+            {
+              "node": "Summarize Dispatched Batch",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Summarize Dispatched Batch": {
+        "main": [
+          [
+            {
+              "node": "Respond Reminders Sent",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1"
+    },
+    "staticData": {
+      "node:Every 15 Minutes Schedule": {
+        "recurrenceRules": [
+          null
+        ],
+        "recurrenceRuleSignatures": [
+          null
+        ]
+      }
+    },
+    "nodeGroups": [],
+    "pinData": null,
+    "triggerCount": 2,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]

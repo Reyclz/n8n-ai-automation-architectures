@@ -1,0 +1,834 @@
+[
+  {
+    "id": "clinicdeskWaRouter001",
+    "name": "ClinicDesk AI - 24/7 Multilingual WhatsApp Booking, Guardrail & Conflict-Safe Router",
+    "description": null,
+    "active": true,
+    "isArchived": false,
+    "nodes": [
+      {
+        "parameters": {
+          "content": "## 1. WHATSAPP INGESTION, RAG FAQ & PRE-LLM MEDICAL GUARDRAIL\nDetects EN/FR/ZH, loads ClinicFAQKnowledge from Airtable, and blocks clinical/symptom/medication queries (incl. EN/FR/ZH antibiotic & toothache terms) BEFORE calling Claude.",
+          "height": 175,
+          "width": 940,
+          "color": 4
+        },
+        "id": "cd-n1",
+        "name": "Stage 1: WhatsApp & Medical Guardrail",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          140,
+          -140
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## 2. CLAUDE MULTILINGUAL AGENT & STRICT JSON PARSER\nCalls Anthropic Messages API ($env.ANTHROPIC_MODEL || claude-sonnet-5-5), safely parses content[0].text JSON (fallback to HUMAN_ESCALATION), and routes FAQ vs Booking vs Escalation.",
+          "height": 175,
+          "width": 920,
+          "color": 3
+        },
+        "id": "cd-n2",
+        "name": "Stage 2: Claude & JSON Parser",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          1120,
+          -140
+        ]
+      },
+      {
+        "parameters": {
+          "content": "## 3. FREE/BUSY + ATOMIC SLOT LOCK PATTERN (HTTP 409 CONFLICT HANDLING)\nChecks Free/Busy then creates event with conflict-safe lock check; handles HTTP 409 conflicts cleanly so duplicate Airtable bookings are avoided in the sandbox harness.",
+          "height": 175,
+          "width": 1480,
+          "color": 5
+        },
+        "id": "cd-n3",
+        "name": "Stage 3: Conflict-Safe Booking & Dispatch",
+        "type": "n8n-nodes-base.stickyNote",
+        "typeVersion": 1,
+        "position": [
+          2080,
+          -140
+        ]
+      },
+      {
+        "parameters": {
+          "httpMethod": "POST",
+          "path": "clinicdesk/whatsapp-inbound",
+          "responseMode": "responseNode",
+          "options": {}
+        },
+        "id": "cd-wh",
+        "name": "WhatsApp Cloud Webhook",
+        "type": "n8n-nodes-base.webhook",
+        "typeVersion": 2,
+        "position": [
+          180,
+          340
+        ],
+        "webhookId": "clinicdesk-whatsapp-real-v2"
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const raw = $input.first().json.body || $input.first().json;\nconst metaMsg = raw.entry?.[0]?.changes?.[0]?.value?.messages?.[0];\nconst metaContact = raw.entry?.[0]?.changes?.[0]?.value?.contacts?.[0];\nconst text = String(metaMsg?.text?.body || raw.text || '').trim();\nconst phone = String(metaMsg?.from || raw.from || '').replace(/[^+\\d]/g, '');\nconst patientName = String(metaContact?.profile?.name || raw.patientName || 'Patient').trim();\nif (!phone || !text) throw new Error('INVALID_WHATSAPP_PAYLOAD: phone and text required');\nconst locale = /[\\u4e00-\\u9fff]/.test(text) ? 'zh' : /\\b(bonjour|rendez-vous|détartrage|tarif|prix|merci|urgence|douleur|cabinet|antibiotique|mardi|lundi|médicament)\\b/i.test(text) ? 'fr' : 'en';\nreturn [{ json: { phone, patientName, text, locale, requestedSlotStart: raw.requestedSlotStart || null, receivedAt: new Date().toISOString() } }];"
+        },
+        "id": "cd-norm",
+        "name": "Normalize & Detect Locale",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          400,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "GET",
+          "url": "={{ ($env.AIRTABLE_BASE_URL || 'https://api.airtable.com') + '/v0/' + ($env.AIRTABLE_BASE_ID || 'appClinic') + '/ClinicFAQKnowledge' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.AIRTABLE_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          }
+        },
+        "id": "cd-faq",
+        "name": "Load Clinic FAQ (Airtable)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          620,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const inbound = $('Normalize & Detect Locale').first().json;\nconst faqRecords = $input.first().json.records || [];\nconst CLINICAL_RE = /(diagnos|antibiotic|amoxicillin|ibuprofen|paracetamol|acetaminophen|painkiller|dosage|prescrib|medicine|medication|swollen|swelling|bleeding|infection|abscess|toothache|throbbing|should i take|what pill|médicament|antibiotique|douleur|abcès|gonflé|saignement|阿莫西林|布洛芬|头孢|止痛药|消炎药|抗生素|吃什么药|用药|处方|剂量|诊断|牙痛|牙疼|发炎|化脓|肿痛|流血|出血)/i;\nconst medicalGuardrailTriggered = CLINICAL_RE.test(inbound.text);\nconst guardrailReplyText = inbound.locale === 'fr'\n  ? 'Pour votre sécurité, je ne peux pas donner d’avis médical ni recommander de médicaments. Votre message a été transmis en priorité à notre équipe clinique.'\n  : inbound.locale === 'zh'\n  ? '出于医疗安全合规要求，AI 无法提供诊断或用药建议（如阿莫西林/止痛药等）。我已将您的消息高优先级转接给诊所值班人员，稍后由专业人员直接联系您。'\n  : 'For your safety, I cannot give medical advice or recommend medications/dosages. I have escalated your message directly to our clinic team for a priority callback.';\nreturn [{ json: { ...inbound, faqContext: faqRecords.map((r) => r.fields || r), medicalGuardrailTriggered, guardrailReplyText } }];"
+        },
+        "id": "cd-guard",
+        "name": "Pre-LLM Medical Guardrail",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          840,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cd-c1",
+                "leftValue": "={{ $json.medicalGuardrailTriggered }}",
+                "rightValue": false,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cd-safe-if",
+        "name": "Safe Non-Clinical Query?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          1060,
+          340
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com') + '/v1/messages' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "x-api-key",
+                "value": "={{ $env.ANTHROPIC_API_KEY || 'sandbox-key' }}"
+              },
+              {
+                "name": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ model: $env.ANTHROPIC_MODEL || 'claude-sonnet-5-5', max_tokens: 500, system: 'Multilingual dental clinic receptionist. Never give medical advice. Return ONLY raw JSON: {intent: \"FAQ\"|\"BOOK_APPOINTMENT\"|\"HUMAN_ESCALATION\", confidence: 0-1, treatment, requestedSlotStart, requestedSlotEnd, replyText}.', messages: [{ role: 'user', content: JSON.stringify($json) }] }) }}"
+        },
+        "id": "cd-claude",
+        "name": "Claude Multilingual Agent",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1280,
+          260
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const inbound = $('Pre-LLM Medical Guardrail').first().json;\nconst rawText = $input.first().json.content?.[0]?.text || '';\nlet parsed;\ntry {\n  const cleaned = rawText.replace(/^```json\\s*/i, '').replace(/```\\s*$/, '').trim();\n  parsed = JSON.parse(cleaned);\n} catch {\n  parsed = { intent: 'HUMAN_ESCALATION', confidence: 0, replyText: 'I have forwarded your inquiry to our front-desk coordinator.' };\n}\nconst confidence = Math.max(0, Math.min(1, Number(parsed.confidence ?? 0)));\nlet intent = ['FAQ', 'BOOK_APPOINTMENT', 'HUMAN_ESCALATION'].includes(parsed.intent) ? parsed.intent : 'HUMAN_ESCALATION';\nif (confidence < 0.8) intent = 'HUMAN_ESCALATION';\nconst startIso = parsed.requestedSlotStart || null;\nconst endIso = parsed.requestedSlotEnd || (startIso ? new Date(new Date(startIso).getTime() + 45 * 60000).toISOString() : null);\nconst nextReminderDue = startIso ? new Date(new Date(startIso).getTime() - 48 * 3600000).toISOString() : null;\nreturn [{ json: { phone: inbound.phone, patientName: inbound.patientName, locale: inbound.locale, originalText: inbound.text, intent, confidence, treatment: String(parsed.treatment || 'Dental Consultation'), requestedSlotStart: startIso, requestedSlotEnd: endIso, nextReminderDue, replyText: String(parsed.replyText || 'A coordinator will reply shortly.') } }];"
+        },
+        "id": "cd-parse",
+        "name": "Parse Claude JSON Output",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          1500,
+          260
+        ]
+      },
+      {
+        "parameters": {
+          "rules": {
+            "values": [
+              {
+                "outputKey": "BOOK_APPOINTMENT",
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "strict",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "id": "r-book",
+                      "leftValue": "={{ $json.intent }}",
+                      "rightValue": "BOOK_APPOINTMENT",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      }
+                    }
+                  ],
+                  "combinator": "and"
+                }
+              },
+              {
+                "outputKey": "FAQ",
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "strict",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "id": "r-faq",
+                      "leftValue": "={{ $json.intent }}",
+                      "rightValue": "FAQ",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      }
+                    }
+                  ],
+                  "combinator": "and"
+                }
+              },
+              {
+                "outputKey": "HUMAN_ESCALATION",
+                "conditions": {
+                  "options": {
+                    "caseSensitive": true,
+                    "leftValue": "",
+                    "typeValidation": "strict",
+                    "version": 2
+                  },
+                  "conditions": [
+                    {
+                      "id": "r-esc",
+                      "leftValue": "={{ $json.intent }}",
+                      "rightValue": "HUMAN_ESCALATION",
+                      "operator": {
+                        "type": "string",
+                        "operation": "equals"
+                      }
+                    }
+                  ],
+                  "combinator": "and"
+                }
+              }
+            ]
+          }
+        },
+        "id": "cd-switch",
+        "name": "Route Intent & Confidence",
+        "type": "n8n-nodes-base.switch",
+        "typeVersion": 3.2,
+        "position": [
+          1720,
+          260
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GCAL_BASE_URL || 'https://www.googleapis.com') + '/calendar/v3/freeBusy' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ timeMin: $json.requestedSlotStart, timeMax: $json.requestedSlotEnd, items: [{ id: $env.GOOGLE_CALENDAR_ID || 'primary' }] }) }}"
+        },
+        "id": "cd-freebusy",
+        "name": "Check Calendar Free/Busy",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1960,
+          140
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const req = $('Parse Claude JSON Output').first().json;\nconst cal = $input.first().json || {};\nconst calMap = cal.calendars || {};\nconst firstKey = Object.keys(calMap)[0];\nconst busy = firstKey ? (calMap[firstKey].busy || []) : [];\nreturn [{ json: { ...req, slotAvailable: busy.length === 0, busyCount: busy.length } }];"
+        },
+        "id": "cd-eval-slot",
+        "name": "Evaluate Slot Availability",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          2180,
+          140
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cd-free",
+                "leftValue": "={{ $json.slotAvailable }}",
+                "rightValue": true,
+                "operator": {
+                  "type": "boolean",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cd-slot-if",
+        "name": "Is Slot Free?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          2400,
+          140
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.GCAL_BASE_URL || 'https://www.googleapis.com') + '/calendar/v3/calendars/' + ($env.GOOGLE_CALENDAR_ID || 'primary') + '/events' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.GOOGLE_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ iCalUID: 'slot-' + ($env.GOOGLE_CALENDAR_ID || 'primary') + '-' + $json.requestedSlotStart + '@clinicdesk.local', summary: $json.treatment + ' - ' + $json.patientName, description: 'WhatsApp: ' + $json.phone, start: { dateTime: $json.requestedSlotStart }, end: { dateTime: $json.requestedSlotEnd } }) }}",
+          "options": {
+            "response": {
+              "response": {
+                "fullResponse": true,
+                "neverError": true
+              }
+            }
+          }
+        },
+        "id": "cd-cal-create",
+        "name": "Atomic Create Calendar Event",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2640,
+          80
+        ]
+      },
+      {
+        "parameters": {
+          "conditions": {
+            "options": {
+              "caseSensitive": true,
+              "leftValue": "",
+              "typeValidation": "strict",
+              "version": 2
+            },
+            "conditions": [
+              {
+                "id": "cd-201",
+                "leftValue": "={{ Number($json.statusCode) }}",
+                "rightValue": 201,
+                "operator": {
+                  "type": "number",
+                  "operation": "equals"
+                }
+              }
+            ],
+            "combinator": "and"
+          }
+        },
+        "id": "cd-booked-if",
+        "name": "Atomic Lock Acquired (201)?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2.2,
+        "position": [
+          2860,
+          80
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.AIRTABLE_BASE_URL || 'https://api.airtable.com') + '/v0/' + ($env.AIRTABLE_BASE_ID || 'appClinic') + '/AppointmentsAndReminders' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.AIRTABLE_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ fields: { PatientName: $('Evaluate Slot Availability').first().json.patientName, Phone: $('Evaluate Slot Availability').first().json.phone, Locale: $('Evaluate Slot Availability').first().json.locale, Treatment: $('Evaluate Slot Availability').first().json.treatment, SlotStart: $('Evaluate Slot Availability').first().json.requestedSlotStart, CalendarEventId: $json.body.id, Status: 'CONFIRMED', Reminder48hSent: false, Reminder24hSent: false, Reminder3hSent: false, NextReminderDue: $('Evaluate Slot Availability').first().json.nextReminderDue } }) }}"
+        },
+        "id": "cd-at-book",
+        "name": "Log Booking & Reminders (Airtable)",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3100,
+          60
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const req = $('Evaluate Slot Availability').first().json;\nconst conflictMsg = req.locale === 'fr'\n  ? 'Ce créneau vient d’être réservé (conflit bloqué). Merci de proposer un autre horaire.'\n  : req.locale === 'zh'\n  ? '该时段已被预约（已通过原子锁拦截并发冲突），请回复您方便的其他日期时间。'\n  : 'That slot was just booked (concurrent conflict blocked). Please reply with another preferred time.';\nreturn [{ json: { outcome: 'SLOT_CONFLICT_BLOCKED', phone: req.phone, locale: req.locale, finalReplyText: conflictMsg } }];"
+        },
+        "id": "cd-conflict",
+        "name": "Build Slot-Taken Reply",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3100,
+          230
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.AIRTABLE_BASE_URL || 'https://api.airtable.com') + '/v0/' + ($env.AIRTABLE_BASE_ID || 'appClinic') + '/HumanEscalations' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.AIRTABLE_API_KEY || 'sandbox-key') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ fields: { PatientName: $('Pre-LLM Medical Guardrail').first().json.patientName, Phone: $('Pre-LLM Medical Guardrail').first().json.phone, Locale: $('Pre-LLM Medical Guardrail').first().json.locale, Severity: $('Pre-LLM Medical Guardrail').first().json.medicalGuardrailTriggered ? 'HIGH_CLINICAL' : 'STANDARD_HANDOFF', OriginalMessage: $('Pre-LLM Medical Guardrail').first().json.text, Status: 'OPEN_FRONTDESK' } }) }}"
+        },
+        "id": "cd-esc-at",
+        "name": "Create Human Handoff Ticket",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1960,
+          480
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.SLACK_BASE_URL || 'https://slack.com') + '/api/chat.postMessage' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.SLACK_BOT_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ channel: $env.SLACK_FRONTDESK_CHANNEL || '#clinic-front-desk', text: '[Clinic Handoff][' + ($('Pre-LLM Medical Guardrail').first().json.medicalGuardrailTriggered ? 'HIGH_CLINICAL' : 'LOW_CONFIDENCE') + '] ' + $('Pre-LLM Medical Guardrail').first().json.patientName + ' (' + $('Pre-LLM Medical Guardrail').first().json.phone + '): ' + $('Pre-LLM Medical Guardrail').first().json.text }) }}"
+        },
+        "id": "cd-esc-slack",
+        "name": "Alert Clinic Front Desk",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          2200,
+          480
+        ]
+      },
+      {
+        "parameters": {
+          "mode": "runOnceForAllItems",
+          "jsCode": "const guard = $('Pre-LLM Medical Guardrail').first().json;\nconst curr = $input.first().json || {};\nif (curr.finalReplyText) return [{ json: curr }];\nif (guard.medicalGuardrailTriggered) {\n  return [{ json: { outcome: 'MEDICAL_GUARDRAIL_ESCALATED', phone: guard.phone, locale: guard.locale, finalReplyText: guard.guardrailReplyText } }];\n}\nconst claude = $('Parse Claude JSON Output').first().json;\nconst outcome = claude.intent === 'BOOK_APPOINTMENT' ? 'BOOKING_CONFIRMED' : claude.intent === 'FAQ' ? 'FAQ_ANSWERED' : 'LOW_CONFIDENCE_ESCALATED';\nreturn [{ json: { outcome, phone: guard.phone, locale: guard.locale, finalReplyText: claude.replyText } }];"
+        },
+        "id": "cd-prep-wa",
+        "name": "Prepare Final WhatsApp Reply",
+        "type": "n8n-nodes-base.code",
+        "typeVersion": 2,
+        "position": [
+          3360,
+          280
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "={{ ($env.WHATSAPP_BASE_URL || 'https://graph.facebook.com') + '/v20.0/' + ($env.WHATSAPP_PHONE_ID || '100001') + '/messages' }}",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Authorization",
+                "value": "={{ 'Bearer ' + ($env.WHATSAPP_ACCESS_TOKEN || 'sandbox-token') }}"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify({ messaging_product: 'whatsapp', to: $json.phone, type: 'text', text: { body: $json.finalReplyText } }) }}"
+        },
+        "id": "cd-wa-send",
+        "name": "Send WhatsApp Reply",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          3580,
+          280
+        ]
+      },
+      {
+        "parameters": {
+          "respondWith": "json",
+          "responseBody": "={{ JSON.stringify({ status: 'handled', outcome: $('Prepare Final WhatsApp Reply').first().json.outcome, locale: $('Prepare Final WhatsApp Reply').first().json.locale, replyText: $('Prepare Final WhatsApp Reply').first().json.finalReplyText, whatsappMessageId: $json.messages?.[0]?.id || null }) }}",
+          "options": {
+            "responseCode": 200
+          }
+        },
+        "id": "cd-resp",
+        "name": "Respond Webhook 200",
+        "type": "n8n-nodes-base.respondToWebhook",
+        "typeVersion": 1.1,
+        "position": [
+          3800,
+          280
+        ]
+      }
+    ],
+    "connections": {
+      "WhatsApp Cloud Webhook": {
+        "main": [
+          [
+            {
+              "node": "Normalize & Detect Locale",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Normalize & Detect Locale": {
+        "main": [
+          [
+            {
+              "node": "Load Clinic FAQ (Airtable)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Load Clinic FAQ (Airtable)": {
+        "main": [
+          [
+            {
+              "node": "Pre-LLM Medical Guardrail",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Pre-LLM Medical Guardrail": {
+        "main": [
+          [
+            {
+              "node": "Safe Non-Clinical Query?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Safe Non-Clinical Query?": {
+        "main": [
+          [
+            {
+              "node": "Claude Multilingual Agent",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Create Human Handoff Ticket",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Claude Multilingual Agent": {
+        "main": [
+          [
+            {
+              "node": "Parse Claude JSON Output",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Parse Claude JSON Output": {
+        "main": [
+          [
+            {
+              "node": "Route Intent & Confidence",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Route Intent & Confidence": {
+        "main": [
+          [
+            {
+              "node": "Check Calendar Free/Busy",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Prepare Final WhatsApp Reply",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Create Human Handoff Ticket",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Check Calendar Free/Busy": {
+        "main": [
+          [
+            {
+              "node": "Evaluate Slot Availability",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Evaluate Slot Availability": {
+        "main": [
+          [
+            {
+              "node": "Is Slot Free?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Is Slot Free?": {
+        "main": [
+          [
+            {
+              "node": "Atomic Create Calendar Event",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Build Slot-Taken Reply",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Atomic Create Calendar Event": {
+        "main": [
+          [
+            {
+              "node": "Atomic Lock Acquired (201)?",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Atomic Lock Acquired (201)?": {
+        "main": [
+          [
+            {
+              "node": "Log Booking & Reminders (Airtable)",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [
+            {
+              "node": "Build Slot-Taken Reply",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Log Booking & Reminders (Airtable)": {
+        "main": [
+          [
+            {
+              "node": "Prepare Final WhatsApp Reply",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Build Slot-Taken Reply": {
+        "main": [
+          [
+            {
+              "node": "Prepare Final WhatsApp Reply",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Create Human Handoff Ticket": {
+        "main": [
+          [
+            {
+              "node": "Alert Clinic Front Desk",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Alert Clinic Front Desk": {
+        "main": [
+          [
+            {
+              "node": "Prepare Final WhatsApp Reply",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Prepare Final WhatsApp Reply": {
+        "main": [
+          [
+            {
+              "node": "Send WhatsApp Reply",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Send WhatsApp Reply": {
+        "main": [
+          [
+            {
+              "node": "Respond Webhook 200",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "settings": {
+      "executionOrder": "v1"
+    },
+    "staticData": null,
+    "nodeGroups": [],
+    "pinData": null,
+    "triggerCount": 1,
+    "sourceWorkflowId": null,
+    "tags": [],
+    "versionMetadata": {
+      "name": null,
+      "description": null
+    }
+  }
+]
